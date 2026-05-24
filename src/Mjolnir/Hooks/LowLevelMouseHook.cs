@@ -1,5 +1,7 @@
 using System.Runtime.InteropServices;
+using Mjolnir.Interop;
 using Mjolnir.Native;
+using Mjolnir.Settings;
 using Mjolnir.Taskbar;
 using Mjolnir.Windowing;
 
@@ -7,28 +9,34 @@ namespace Mjolnir.Hooks;
 
 internal sealed class LowLevelMouseHook : IDisposable
 {
+    private readonly SynchronizationContext _syncContext;
     private readonly Action<string> _notifyFailure;
     private readonly User32.LowLevelMouseProc _hookProc;
-    private Thread? _hookThread;
-    private uint _hookThreadId;
+    private readonly object _flashLock = new();
     private nint _hookHandle;
     private bool _disposed;
+    private UiAutomationSession? _uiAutomation;
+    private List<nint> _lastCenteredWindows = [];
 
-    public LowLevelMouseHook(Action<string> notifyFailure)
+    public LowLevelMouseHook(SynchronizationContext syncContext, Action<string> notifyFailure)
     {
+        _syncContext = syncContext;
         _notifyFailure = notifyFailure;
         _hookProc = HookCallback;
     }
 
-    public void Start()
+    public void Install()
     {
-        _hookThread = new Thread(HookThreadMain)
+        _hookHandle = User32.SetWindowsHookEx(
+            User32.WhMouseLl,
+            _hookProc,
+            Marshal.GetHINSTANCE(typeof(LowLevelMouseHook).Module),
+            0);
+
+        if (_hookHandle == 0)
         {
-            IsBackground = true,
-            Name = "Mjolnir.MouseHook"
-        };
-        _hookThread.SetApartmentState(ApartmentState.STA);
-        _hookThread.Start();
+            _notifyFailure("Failed to install mouse hook.");
+        }
     }
 
     public void Dispose()
@@ -40,85 +48,162 @@ internal sealed class LowLevelMouseHook : IDisposable
 
         _disposed = true;
 
-        if (_hookThreadId != 0)
+        if (_hookHandle != 0)
         {
-            User32.PostThreadMessage(_hookThreadId, User32.WmQuit, 0, 0);
-            _hookThread?.Join(TimeSpan.FromSeconds(2));
-        }
-    }
-
-    private void HookThreadMain()
-    {
-        _hookThreadId = (uint)Environment.CurrentManagedThreadId;
-        _hookHandle = User32.SetWindowsHookEx(
-            User32.WhMouseLl,
-            _hookProc,
-            Marshal.GetHINSTANCE(typeof(LowLevelMouseHook).Module),
-            0);
-
-        if (_hookHandle == 0)
-        {
-            _notifyFailure("Failed to install mouse hook.");
-            return;
+            User32.UnhookWindowsHookEx(_hookHandle);
+            _hookHandle = 0;
         }
 
-        while (User32.GetMessage(out MSG msg, 0, 0, 0) > 0)
-        {
-            User32.TranslateMessage(ref msg);
-            User32.DispatchMessage(ref msg);
-        }
-
-        User32.UnhookWindowsHookEx(_hookHandle);
-        _hookHandle = 0;
+        _uiAutomation?.Dispose();
+        _uiAutomation = null;
     }
 
     private nint HookCallback(int nCode, nint wParam, nint lParam)
     {
-        if (nCode >= 0 && wParam == User32.WmLButtonDown && ChordState.IsAltCHeld())
+        if (nCode >= 0 && wParam == User32.WmLButtonDown)
         {
             var hookStruct = Marshal.PtrToStructure<MSLLHOOKSTRUCT>(lParam);
-            if (TryHandleTaskbarCenter(hookStruct.Pt))
+            TryDismissAttentionOnClick(hookStruct.Pt);
+
+            if (ChordState.IsActivationHeld() && TaskbarHitTest.IsTaskbarAppButtonClick(hookStruct.Pt))
             {
-                return 1;
+                var clickPoint = hookStruct.Pt;
+                _syncContext.Post(_ => ProcessTaskbarCenter(clickPoint), null);
+                return User32.HookHandled;
             }
         }
 
         return User32.CallNextHookEx(_hookHandle, nCode, wParam, lParam);
     }
 
-    private bool TryHandleTaskbarCenter(POINT clickPoint)
+    private void TryDismissAttentionOnClick(POINT clickPoint)
     {
-        if (!TaskbarHitTest.IsTaskbarAppButtonClick(clickPoint))
+        List<nint> windows;
+        lock (_flashLock)
+        {
+            if (_lastCenteredWindows.Count == 0)
+            {
+                return;
+            }
+
+            windows = _lastCenteredWindows.ToList();
+        }
+
+        if (!IsClickOnCenteredWindows(clickPoint, windows))
+        {
+            return;
+        }
+
+        var target = ResolveClickedWindow(clickPoint, windows);
+        WindowActivationHelper.ActivateWindow(target);
+
+        lock (_flashLock)
+        {
+            _lastCenteredWindows = [];
+        }
+    }
+
+    private static nint ResolveClickedWindow(POINT clickPoint, List<nint> windows)
+    {
+        var hwndAtPoint = User32.WindowFromPoint(clickPoint);
+        if (hwndAtPoint == 0)
+        {
+            return windows[0];
+        }
+
+        var rootWindow = User32.GetAncestor(hwndAtPoint, User32.GaRoot);
+        if (rootWindow != 0 && windows.Contains(rootWindow))
+        {
+            return rootWindow;
+        }
+
+        foreach (var hwnd in windows)
+        {
+            if (User32.IsChild(hwnd, hwndAtPoint))
+            {
+                return hwnd;
+            }
+        }
+
+        User32.GetWindowThreadProcessId(windows[0], out var trackedProcessId);
+        User32.GetWindowThreadProcessId(rootWindow != 0 ? rootWindow : hwndAtPoint, out var clickedProcessId);
+        if (trackedProcessId != 0 && trackedProcessId == clickedProcessId)
+        {
+            return rootWindow != 0 ? rootWindow : windows[0];
+        }
+
+        return windows[0];
+    }
+
+    private static bool IsClickOnCenteredWindows(POINT clickPoint, List<nint> windows)
+    {
+        var hwndAtPoint = User32.WindowFromPoint(clickPoint);
+        if (hwndAtPoint == 0)
         {
             return false;
         }
 
+        var rootWindow = User32.GetAncestor(hwndAtPoint, User32.GaRoot);
+        if (rootWindow != 0 && windows.Contains(rootWindow))
+        {
+            return true;
+        }
+
+        foreach (var hwnd in windows)
+        {
+            if (hwndAtPoint == hwnd || User32.IsChild(hwnd, hwndAtPoint))
+            {
+                return true;
+            }
+        }
+
+        if (rootWindow == 0)
+        {
+            return false;
+        }
+
+        User32.GetWindowThreadProcessId(windows[0], out var trackedProcessId);
+        User32.GetWindowThreadProcessId(rootWindow, out var clickedProcessId);
+        return trackedProcessId != 0 && trackedProcessId == clickedProcessId;
+    }
+
+    private UiAutomationSession GetOrCreateUiAutomation()
+    {
+        _uiAutomation ??= new UiAutomationSession();
+        return _uiAutomation;
+    }
+
+    private void ProcessTaskbarCenter(POINT clickPoint)
+    {
         try
         {
-            var button = TaskbarButtonResolver.Resolve(clickPoint);
+            var automation = GetOrCreateUiAutomation();
+            var button = TaskbarButtonResolver.Resolve(clickPoint, automation);
             if (button is null)
             {
                 _notifyFailure("Could not identify the taskbar button under the cursor.");
-                return true;
+                return;
             }
 
             var windows = TaskbarGroupResolver.ResolveWindows(button);
             if (windows.Count == 0)
             {
-                _notifyFailure("No running window found for that taskbar button.");
-                return true;
+                var label = string.IsNullOrWhiteSpace(button.Name) ? button.RawName : button.Name;
+                _notifyFailure($"No running window found for \"{label}\".");
+                return;
             }
 
             WindowCenterer.CenterWindowsOnMonitor(windows, clickPoint);
+            WindowActivationHelper.ActivateWindows(windows);
 
-            var foreground = windows[0];
-            User32.SetForegroundWindow(foreground);
-            return true;
+            lock (_flashLock)
+            {
+                _lastCenteredWindows = windows.ToList();
+            }
         }
         catch (Exception ex)
         {
             _notifyFailure($"Failed to center window: {ex.Message}");
-            return true;
         }
     }
 }

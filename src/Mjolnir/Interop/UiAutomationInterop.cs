@@ -1,141 +1,110 @@
-using System.Reflection;
-using System.Runtime.InteropServices;
+using FlaUI.Core.AutomationElements;
+using FlaUI.UIA3;
 using Mjolnir.Native;
 
 namespace Mjolnir.Interop;
 
 internal sealed class UiAutomationSession : IDisposable
 {
-    private static readonly Guid ClsidCuiAutomation = new("FF48DBA4-60EF-4211-8B25-92A79141FD04");
-
-    private readonly object _automation;
-    private readonly PropertyInfo? _rawViewWalkerProperty;
+    private readonly UIA3Automation _automation;
 
     public UiAutomationSession()
     {
-        var type = Type.GetTypeFromCLSID(ClsidCuiAutomation)
-                   ?? throw new InvalidOperationException("UI Automation is unavailable.");
-        _automation = Activator.CreateInstance(type)
-                      ?? throw new InvalidOperationException("Failed to create UI Automation.");
-        _rawViewWalkerProperty = type.GetProperty("RawViewWalker");
+        _automation = new UIA3Automation();
     }
 
     public UiAutomationElement? ElementFromPoint(POINT point)
     {
-        var tagPoint = new TagPoint { X = point.X, Y = point.Y };
-        var element = _automation.GetType().InvokeMember(
-            "ElementFromPoint",
-            BindingFlags.InvokeMethod,
-            binder: null,
-            target: _automation,
-            args: [tagPoint]);
-
-        return element is null ? null : new UiAutomationElement(element);
+        try
+        {
+            var element = _automation.FromPoint(new System.Drawing.Point(point.X, point.Y));
+            return element is null ? null : new UiAutomationElement(element);
+        }
+        catch
+        {
+            return null;
+        }
     }
 
-    public UiAutomationElement? GetParent(UiAutomationElement element)
+    public UiAutomationElement? ElementFromHandle(nint hwnd)
     {
-        var walker = _rawViewWalkerProperty?.GetValue(_automation);
-        if (walker is null)
+        if (hwnd == 0)
         {
             return null;
         }
 
-        var parent = walker.GetType().InvokeMember(
-            "GetParentElement",
-            BindingFlags.InvokeMethod,
-            binder: null,
-            target: walker,
-            args: [element.Raw]);
+        try
+        {
+            var element = _automation.FromHandle(hwnd);
+            return element is null ? null : new UiAutomationElement(element);
+        }
+        catch
+        {
+            return null;
+        }
+    }
 
+    public UiAutomationElement? GetParent(UiAutomationElement element)
+    {
+        var parent = element.Element.Parent;
         return parent is null ? null : new UiAutomationElement(parent);
+    }
+
+    public IEnumerable<UiAutomationElement> EnumerateSubtree(UiAutomationElement root, int maxNodes = 500)
+    {
+        var count = 0;
+        yield return root;
+
+        foreach (var descendant in root.Element.FindAllDescendants())
+        {
+            if (++count >= maxNodes)
+            {
+                yield break;
+            }
+
+            yield return new UiAutomationElement(descendant);
+        }
     }
 
     public void Dispose()
     {
-        if (_automation is IDisposable disposable)
-        {
-            disposable.Dispose();
-        }
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct TagPoint
-    {
-        public int X;
-        public int Y;
+        _automation.Dispose();
     }
 }
 
 internal sealed class UiAutomationElement
 {
-    private readonly object _element;
-    private readonly Type _type;
+    internal AutomationElement Element { get; }
 
-    public UiAutomationElement(object element)
+    public UiAutomationElement(AutomationElement element)
     {
-        _element = element;
-        _type = element.GetType();
+        Element = element;
     }
 
-    internal object Raw => _element;
+    public string Name => Element.Name ?? string.Empty;
 
-    public string Name => GetProperty<string>("CurrentName") ?? string.Empty;
+    public string ClassName => Element.ClassName ?? string.Empty;
 
-    public string ClassName => GetProperty<string>("CurrentClassName") ?? string.Empty;
+    public string AutomationId => Element.AutomationId ?? string.Empty;
 
-    public string AutomationId => GetProperty<string>("CurrentAutomationId") ?? string.Empty;
-
-    public int ControlType => GetProperty<int>("CurrentControlType");
+    public int ControlType => (int)Element.ControlType;
 
     public RECT BoundingRectangle
     {
         get
         {
-            var rect = GetProperty<object>("CurrentBoundingRectangle");
-            if (rect is null)
-            {
-                return default;
-            }
-
-            var rectType = rect.GetType();
-            var left = (double)(rectType.GetProperty("left")?.GetValue(rect) ?? 0d);
-            var top = (double)(rectType.GetProperty("top")?.GetValue(rect) ?? 0d);
-            var width = (double)(rectType.GetProperty("width")?.GetValue(rect) ?? 0d);
-            var height = (double)(rectType.GetProperty("height")?.GetValue(rect) ?? 0d);
-
+            var rect = Element.BoundingRectangle;
             return new RECT
             {
-                Left = (int)left,
-                Top = (int)top,
-                Right = (int)(left + width),
-                Bottom = (int)(top + height)
+                Left = (int)rect.Left,
+                Top = (int)rect.Top,
+                Right = (int)rect.Right,
+                Bottom = (int)rect.Bottom
             };
         }
     }
 
-    public nint NativeWindowHandle
-    {
-        get
-        {
-            var value = GetProperty<object>("CurrentNativeWindowHandle");
-            return value switch
-            {
-                int i => (nint)i,
-                nint n => n,
-                _ => 0
-            };
-        }
-    }
+    public nint NativeWindowHandle => Element.Properties.NativeWindowHandle.ValueOrDefault;
 
-    private T GetProperty<T>(string propertyName)
-    {
-        var property = _type.GetProperty(propertyName);
-        if (property?.GetValue(_element) is T value)
-        {
-            return value;
-        }
-
-        return default!;
-    }
+    public int ProcessId => Element.Properties.ProcessId.ValueOrDefault;
 }

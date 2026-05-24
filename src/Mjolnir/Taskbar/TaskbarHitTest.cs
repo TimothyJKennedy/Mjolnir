@@ -19,10 +19,17 @@ internal static class TaskbarHitTest
 
     internal static bool IsTaskbarAppButtonClick(POINT point)
     {
-        return Classify(point) == TaskbarRegion.AppButtons;
+        if (ClassifyByHwnd(point) == TaskbarRegion.AppButtons)
+        {
+            return true;
+        }
+
+        return IsPointInTaskbarButtonArea(point);
     }
 
-    internal static TaskbarRegion Classify(POINT point)
+    internal static IEnumerable<nint> EnumerateTrayWindows() => GetAllTrayWindows();
+
+    internal static TaskbarRegion ClassifyByHwnd(POINT point)
     {
         var hwnd = User32.WindowFromPoint(point);
         if (hwnd == 0)
@@ -62,25 +69,37 @@ internal static class TaskbarHitTest
         return TaskbarRegion.None;
     }
 
-    private static bool IsInSystemTray(nint hwnd)
+    private static bool IsPointInTaskbarButtonArea(POINT point)
     {
-        var primaryTray = User32.FindWindow(ShellTrayClass, null);
-        var secondaryTrays = FindSecondaryTrays();
-
-        foreach (var tray in secondaryTrays.Prepend(primaryTray).Where(h => h != 0))
+        foreach (var tray in GetAllTrayWindows())
         {
-            var notify = User32.FindWindowEx(tray, 0, TrayNotifyClass, null);
-            if (notify != 0 && (hwnd == notify || User32.IsChild(notify, hwnd)))
+            if (!User32.GetWindowRect(tray, out var trayRect) || !ContainsPoint(trayRect, point))
             {
-                return true;
+                continue;
             }
+
+            var notify = User32.FindWindowEx(tray, 0, TrayNotifyClass, null);
+            if (notify != 0
+                && User32.GetWindowRect(notify, out var notifyRect)
+                && ContainsPoint(notifyRect, point))
+            {
+                return false;
+            }
+
+            return true;
         }
 
         return false;
     }
 
-    private static IEnumerable<nint> FindSecondaryTrays()
+    private static IEnumerable<nint> GetAllTrayWindows()
     {
+        var primary = User32.FindWindow(ShellTrayClass, null);
+        if (primary != 0)
+        {
+            yield return primary;
+        }
+
         nint current = 0;
         while (true)
         {
@@ -92,6 +111,28 @@ internal static class TaskbarHitTest
 
             yield return current;
         }
+    }
+
+    private static bool ContainsPoint(RECT rect, POINT point)
+    {
+        return point.X >= rect.Left
+               && point.X < rect.Right
+               && point.Y >= rect.Top
+               && point.Y < rect.Bottom;
+    }
+
+    private static bool IsInSystemTray(nint hwnd)
+    {
+        foreach (var tray in GetAllTrayWindows())
+        {
+            var notify = User32.FindWindowEx(tray, 0, TrayNotifyClass, null);
+            if (notify != 0 && (hwnd == notify || User32.IsChild(notify, hwnd)))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static nint GetParent(nint hwnd)

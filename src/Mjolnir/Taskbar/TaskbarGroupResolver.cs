@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using Mjolnir.Native;
@@ -6,39 +7,283 @@ namespace Mjolnir.Taskbar;
 
 internal static class TaskbarGroupResolver
 {
+    private static uint _explorerProcessId;
+
     internal static List<nint> ResolveWindows(TaskbarButtonInfo button)
     {
-        if (button.NativeWindowHandle != 0 && User32.IsWindowVisible(button.NativeWindowHandle))
+        if (LooksLikeAppUserModelId(button.AutomationId))
         {
-            var appId = GetAppUserModelId(button.NativeWindowHandle);
-            if (!string.IsNullOrEmpty(appId))
+            var byAutomationId = FindWindowsByAppUserModelId(button.AutomationId);
+            if (byAutomationId.Count > 0)
             {
-                var byAppId = FindWindowsByAppUserModelId(appId);
-                if (byAppId.Count > 0)
-                {
-                    return byAppId;
-                }
+                return byAutomationId;
             }
         }
 
-        var titleMatches = FindWindowsByTitle(button.Name);
-        if (titleMatches.Count > 0)
+        if (IsFileExplorerButton(button.Name))
         {
-            var seed = titleMatches[0];
-            var appId = GetAppUserModelId(seed);
-            if (!string.IsNullOrEmpty(appId))
+            var explorerWindows = FindFileExplorerWindows();
+            if (explorerWindows.Count > 0)
             {
-                var grouped = FindWindowsByAppUserModelId(appId);
-                if (grouped.Count > 0)
-                {
-                    return grouped;
-                }
+                return explorerWindows;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(button.Name))
+        {
+            var processMatches = FindWindowsByProcessName(button.Name);
+            if (processMatches.Count > 0)
+            {
+                return ExpandGroupFromSeed(processMatches, button);
             }
 
-            return titleMatches;
+            var titleMatches = FindWindowsByTitle(button.Name);
+            if (titleMatches.Count > 0)
+            {
+                return ExpandGroupFromSeed(titleMatches, button);
+            }
+        }
+
+        if (button.NativeWindowHandle != 0
+            && User32.IsWindowVisible(button.NativeWindowHandle)
+            && IsWindowOwnedByButton(button))
+        {
+            return ExpandGroupFromSeed([button.NativeWindowHandle], button);
         }
 
         return [];
+    }
+
+    private static bool IsWindowOwnedByButton(TaskbarButtonInfo button)
+    {
+        User32.GetWindowThreadProcessId(button.NativeWindowHandle, out var windowProcessId);
+        if (!IsExplorerProcess(windowProcessId))
+        {
+            return true;
+        }
+
+        return IsFileExplorerButton(button.Name);
+    }
+
+    private static bool IsFileExplorerButton(string name)
+    {
+        return name.Contains("File Explorer", StringComparison.OrdinalIgnoreCase)
+               || string.Equals(name, "Explorer", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static List<nint> FindFileExplorerWindows()
+    {
+        var results = new List<nint>();
+        User32.EnumWindows((hwnd, _) =>
+        {
+            if (!IsCandidateWindow(hwnd))
+            {
+                return true;
+            }
+
+            User32.GetWindowThreadProcessId(hwnd, out var processId);
+            if (!IsExplorerProcess(processId))
+            {
+                return true;
+            }
+
+            if (IsFileExplorerWindow(hwnd))
+            {
+                results.Add(hwnd);
+            }
+
+            return true;
+        }, 0);
+
+        return OrderWindows(results, null);
+    }
+
+    private static bool IsFileExplorerWindow(nint hwnd)
+    {
+        var className = GetClassName(hwnd);
+        if (className.Equals("CabinetWClass", StringComparison.OrdinalIgnoreCase)
+            || className.Equals("ExploreWClass", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var title = GetWindowTitle(hwnd);
+        return title.Contains("File Explorer", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static List<nint> ExpandGroupFromSeed(List<nint> seedWindows, TaskbarButtonInfo button)
+    {
+        var seed = PickBestSeed(seedWindows, button) ?? seedWindows[0];
+        var appId = GetAppUserModelId(seed);
+        if (!string.IsNullOrEmpty(appId) && LooksLikeAppUserModelId(appId))
+        {
+            var grouped = FindWindowsByAppUserModelId(appId);
+            if (grouped.Count > 0)
+            {
+                return grouped;
+            }
+        }
+
+        User32.GetWindowThreadProcessId(seed, out var processId);
+        if (processId > 0 && !IsExplorerProcess(processId))
+        {
+            var byProcess = FindWindowsByProcessId(processId);
+            if (byProcess.Count > 0)
+            {
+                return byProcess;
+            }
+        }
+
+        return OrderWindows(seedWindows, button);
+    }
+
+    private static nint? PickBestSeed(List<nint> seeds, TaskbarButtonInfo button)
+    {
+        if (string.IsNullOrWhiteSpace(button.Name))
+        {
+            return seeds.FirstOrDefault();
+        }
+
+        return seeds
+            .Select(hwnd => (Hwnd: hwnd, Title: GetWindowTitle(hwnd)))
+            .OrderByDescending(x => TitleMatches(x.Title, button.Name))
+            .ThenByDescending(x => x.Title.Contains(button.Name, StringComparison.OrdinalIgnoreCase))
+            .Select(x => x.Hwnd)
+            .FirstOrDefault();
+    }
+
+    private static bool LooksLikeAppUserModelId(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return false;
+        }
+
+        return value.Contains('.', StringComparison.Ordinal)
+               || value.Contains('!', StringComparison.Ordinal);
+    }
+
+    private static bool IsExplorerProcess(uint processId)
+    {
+        if (processId == 0)
+        {
+            return false;
+        }
+
+        if (_explorerProcessId == 0)
+        {
+            var explorer = Process.GetProcessesByName("explorer").FirstOrDefault();
+            _explorerProcessId = explorer is not null ? (uint)explorer.Id : uint.MaxValue;
+        }
+
+        return processId == _explorerProcessId;
+    }
+
+    private static List<nint> FindWindowsByProcessId(uint processId)
+    {
+        if (IsExplorerProcess(processId))
+        {
+            return [];
+        }
+
+        var results = new List<nint>();
+        User32.EnumWindows((hwnd, _) =>
+        {
+            if (!IsCandidateWindow(hwnd))
+            {
+                return true;
+            }
+
+            User32.GetWindowThreadProcessId(hwnd, out var windowProcessId);
+            if (windowProcessId == processId)
+            {
+                results.Add(hwnd);
+            }
+
+            return true;
+        }, 0);
+
+        return OrderWindows(results, null);
+    }
+
+    private static List<nint> FindWindowsByProcessName(string appName)
+    {
+        var results = new List<nint>();
+        var guesses = BuildProcessNameGuesses(appName);
+
+        foreach (var guess in guesses)
+        {
+            Process[] processes;
+            try
+            {
+                processes = Process.GetProcessesByName(guess);
+            }
+            catch
+            {
+                continue;
+            }
+
+            foreach (var process in processes)
+            {
+                using (process)
+                {
+                    if (IsExplorerProcess((uint)process.Id) && !IsFileExplorerButton(appName))
+                    {
+                        continue;
+                    }
+
+                    results.AddRange(FindWindowsByProcessId((uint)process.Id));
+
+                    var mainWindow = process.MainWindowHandle;
+                    if (mainWindow != 0 && IsCandidateWindow(mainWindow))
+                    {
+                        results.Add(mainWindow);
+                    }
+                }
+            }
+        }
+
+        return OrderWindows(results, null);
+    }
+
+    private static IEnumerable<string> BuildProcessNameGuesses(string appName)
+    {
+        var guesses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        if (string.IsNullOrWhiteSpace(appName))
+        {
+            return guesses;
+        }
+
+        guesses.Add(appName);
+        guesses.Add(TaskbarButtonNameParser.GetProcessNameGuess(appName));
+
+        if (appName.Contains(' '))
+        {
+            foreach (var part in appName.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (part.Length >= 3)
+                {
+                    guesses.Add(part);
+                }
+            }
+        }
+
+        if (appName.Equals("File Explorer", StringComparison.OrdinalIgnoreCase))
+        {
+            guesses.Add("explorer");
+        }
+
+        foreach (var guess in guesses.ToList())
+        {
+            var lower = guess.ToLowerInvariant();
+            if (!string.Equals(lower, guess, StringComparison.Ordinal))
+            {
+                guesses.Add(lower);
+            }
+        }
+
+        return guesses;
     }
 
     private static List<nint> FindWindowsByAppUserModelId(string appUserModelId)
@@ -60,7 +305,7 @@ internal static class TaskbarGroupResolver
             return true;
         }, 0);
 
-        return OrderWindows(results);
+        return OrderWindows(results, null);
     }
 
     private static List<nint> FindWindowsByTitle(string title)
@@ -87,47 +332,32 @@ internal static class TaskbarGroupResolver
             return true;
         }, 0);
 
-        if (results.Count == 0)
-        {
-            User32.EnumWindows((hwnd, _) =>
-            {
-                if (!IsCandidateWindow(hwnd))
-                {
-                    return true;
-                }
-
-                var windowTitle = GetWindowTitle(hwnd);
-                if (windowTitle.Contains(title, StringComparison.OrdinalIgnoreCase)
-                    || title.Contains(windowTitle, StringComparison.OrdinalIgnoreCase))
-                {
-                    results.Add(hwnd);
-                }
-
-                return true;
-            }, 0);
-        }
-
-        return OrderWindows(results);
+        return OrderWindows(results, null);
     }
 
-    private static bool TitleMatches(string windowTitle, string buttonName)
+    private static bool TitleMatches(string windowTitle, string appName)
     {
-        if (string.IsNullOrWhiteSpace(windowTitle) || string.IsNullOrWhiteSpace(buttonName))
+        if (string.IsNullOrWhiteSpace(windowTitle) || string.IsNullOrWhiteSpace(appName))
         {
             return false;
         }
 
-        if (string.Equals(windowTitle, buttonName, StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(windowTitle, appName, StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
 
-        if (windowTitle.StartsWith(buttonName + " - ", StringComparison.OrdinalIgnoreCase))
+        if (windowTitle.StartsWith(appName + " - ", StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
 
-        if (buttonName.StartsWith(windowTitle + " - ", StringComparison.OrdinalIgnoreCase))
+        if (windowTitle.EndsWith(" - " + appName, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (windowTitle.Contains(" - " + appName, StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
@@ -142,6 +372,11 @@ internal static class TaskbarGroupResolver
             return false;
         }
 
+        if (User32.GetWindow(hwnd, GetWindowType.Owner) != 0)
+        {
+            return false;
+        }
+
         var exStyle = (WindowExtendedStyle)User32.GetWindowLong(hwnd, WindowLongIndex.ExStyle);
         if (exStyle.HasFlag(WindowExtendedStyle.ToolWindow)
             && !exStyle.HasFlag(WindowExtendedStyle.AppWindow))
@@ -149,27 +384,25 @@ internal static class TaskbarGroupResolver
             return false;
         }
 
-        var owner = User32.GetWindow(hwnd, GetWindowType.Owner);
-        if (owner != 0)
-        {
-            var ownerExStyle = (WindowExtendedStyle)User32.GetWindowLong(owner, WindowLongIndex.ExStyle);
-            if (ownerExStyle.HasFlag(WindowExtendedStyle.AppWindow))
-            {
-                return false;
-            }
-        }
-
         return GetWindowTitle(hwnd).Length > 0;
     }
 
-    private static List<nint> OrderWindows(List<nint> windows)
+    private static List<nint> OrderWindows(List<nint> windows, TaskbarButtonInfo? button)
     {
-        var foreground = User32.GetForegroundWindow();
         return windows
             .Distinct()
-            .OrderByDescending(hwnd => hwnd == foreground)
+            .OrderByDescending(hwnd => button is not null && TitleMatches(GetWindowTitle(hwnd), button.Name))
+            .ThenByDescending(hwnd => button is not null
+                                      && GetWindowTitle(hwnd).Contains(button.Name, StringComparison.OrdinalIgnoreCase))
             .ThenBy(GetWindowTitle)
             .ToList();
+    }
+
+    private static string GetClassName(nint hwnd)
+    {
+        var builder = new StringBuilder(256);
+        _ = User32.GetClassName(hwnd, builder, builder.Capacity);
+        return builder.ToString();
     }
 
     private static string GetWindowTitle(nint hwnd)

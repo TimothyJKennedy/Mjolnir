@@ -7,7 +7,10 @@ internal static class User32
 {
     internal const int WhMouseLl = 14;
     internal const int WmLButtonDown = 0x0201;
+    internal static readonly nint HookHandled = 1;
     internal const int VkMenu = 0x12;
+    internal const int VkControl = 0x11;
+    internal const int VkShift = 0x10;
     internal const int VkC = 0x43;
     internal static readonly nint HwndTop = 0;
 
@@ -25,6 +28,7 @@ internal static class User32
     [DllImport("user32.dll")]
     internal static extern nint GetAncestor(nint hwnd, uint gaFlags);
 
+    internal const uint GaRoot = 2;
     internal const uint GaRootOwner = 3;
 
     [DllImport("user32.dll")]
@@ -58,6 +62,7 @@ internal static class User32
     internal static extern void PostThreadMessage(uint idThread, uint msg, nint wParam, nint lParam);
 
     internal const uint WmQuit = 0x0012;
+    internal const uint WmCenterTaskbarClick = 0x0401;
 
     [DllImport("user32.dll")]
     internal static extern short GetAsyncKeyState(int vKey);
@@ -126,9 +131,26 @@ internal static class User32
     [DllImport("user32.dll")]
     internal static extern nint GetForegroundWindow();
 
+    internal const uint AsfwAny = 0xFFFFFFFF;
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool AllowSetForegroundWindow(uint dwProcessId);
+
+    [DllImport("user32.dll")]
+    internal static extern void SwitchToThisWindow(nint hwnd, [MarshalAs(UnmanagedType.Bool)] bool altTab);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool BringWindowToTop(nint hwnd);
+
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool GetCursorPos(out POINT lpPoint);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool FlashWindowEx(ref FlashWindowInfo info);
 
     internal delegate bool EnumWindowsProc(nint hWnd, nint lParam);
 }

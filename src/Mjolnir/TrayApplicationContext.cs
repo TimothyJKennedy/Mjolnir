@@ -1,4 +1,5 @@
 using Mjolnir.Hooks;
+using Mjolnir.Settings;
 using Microsoft.Win32;
 
 namespace Mjolnir;
@@ -12,12 +13,13 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly LowLevelMouseHook _mouseHook;
     private readonly ToolStripMenuItem _startupMenuItem;
     private readonly SynchronizationContext? _syncContext;
+    private SettingsForm? _settingsForm;
 
     public TrayApplicationContext()
     {
         _syncContext = SynchronizationContext.Current;
-        _mouseHook = new LowLevelMouseHook(OnTaskbarCenterRequested);
-        _mouseHook.Start();
+
+        ActivationSettingsProvider.SettingsChanged += UpdateTrayText;
 
         _startupMenuItem = new ToolStripMenuItem("Run at startup")
         {
@@ -27,18 +29,56 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _startupMenuItem.Click += (_, _) => ToggleStartup(_startupMenuItem.Checked);
 
         var menu = new ContextMenuStrip();
+        menu.Items.Add("Settings...", null, (_, _) => OpenSettings());
         menu.Items.Add(_startupMenuItem);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Exit", null, (_, _) => ExitThread());
 
         _notifyIcon = new NotifyIcon
         {
-            Icon = SystemIcons.Application,
-            Text = "Mjolnir - Alt+C+Click taskbar to center",
+            Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application,
+            Text = GetTrayTooltip(),
             Visible = true,
             ContextMenuStrip = menu
         };
-        _notifyIcon.DoubleClick += (_, _) => ShowBalloon("Hold Alt+C and left-click a taskbar app button to center its window(s) on that monitor.");
+        _notifyIcon.DoubleClick += (_, _) => OpenSettings();
+
+        _mouseHook = new LowLevelMouseHook(
+            _syncContext ?? new WindowsFormsSynchronizationContext(),
+            OnTaskbarCenterRequested);
+        _mouseHook.Install();
+    }
+
+    private void OpenSettings()
+    {
+        if (_settingsForm is { IsDisposed: false })
+        {
+            _settingsForm.BringToFront();
+            _settingsForm.Focus();
+            return;
+        }
+
+        _settingsForm = new SettingsForm();
+        _settingsForm.FormClosed += (_, _) => _settingsForm = null;
+        _settingsForm.Show();
+        _settingsForm.Activate();
+    }
+
+    private void UpdateTrayText()
+    {
+        if (_syncContext is not null)
+        {
+            _syncContext.Post(_ => _notifyIcon.Text = GetTrayTooltip(), null);
+            return;
+        }
+
+        _notifyIcon.Text = GetTrayTooltip();
+    }
+
+    private static string GetTrayTooltip()
+    {
+        var text = "Mjolnir - " + ActivationSettingsProvider.Current.ToDisplayString();
+        return text.Length <= 63 ? text : text[..63];
     }
 
     private void OnTaskbarCenterRequested(string message)
@@ -54,6 +94,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
     protected override void ExitThreadCore()
     {
+        ActivationSettingsProvider.SettingsChanged -= UpdateTrayText;
+        _settingsForm?.Close();
         _mouseHook.Dispose();
         _notifyIcon.Visible = false;
         _notifyIcon.Dispose();

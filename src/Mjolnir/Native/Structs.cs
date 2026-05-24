@@ -80,6 +80,27 @@ internal enum GetWindowType : uint
     Owner = 4
 }
 
+[Flags]
+internal enum FlashWindowFlags : uint
+{
+    Stop = 0,
+    Caption = 1,
+    Tray = 2,
+    All = 3,
+    Timer = 4,
+    TimerNoForeground = 12
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct FlashWindowInfo
+{
+    public uint CbSize;
+    public nint Hwnd;
+    public FlashWindowFlags DwFlags;
+    public uint UCount;
+    public uint DwTimeout;
+}
+
 internal enum WindowLongIndex : int
 {
     ExStyle = -20
