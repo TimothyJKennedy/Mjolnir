@@ -27,16 +27,27 @@ internal sealed class LowLevelMouseHook : IDisposable
 
     public void Install()
     {
+        var moduleHandle = ResolveHookModuleHandle();
         _hookHandle = User32.SetWindowsHookEx(
             User32.WhMouseLl,
             _hookProc,
-            Marshal.GetHINSTANCE(typeof(LowLevelMouseHook).Module),
+            moduleHandle,
             0);
 
         if (_hookHandle == 0)
         {
-            _notifyFailure("Failed to install mouse hook.");
+            var error = Marshal.GetLastWin32Error();
+            _notifyFailure(
+                $"Failed to install mouse hook (error {error}). " +
+                "Restart Mjolnir. If it keeps happening, check whether security software is blocking input hooks.");
         }
+    }
+
+    private static nint ResolveHookModuleHandle()
+    {
+        // Single-file apps load managed code from memory; GetHINSTANCE returns -1.
+        // The hook proc lives in the main executable, so use its module handle.
+        return Kernel32.GetModuleHandle(null);
     }
 
     public void Dispose()

@@ -65,14 +65,17 @@ internal enum MonitorDefaultTo : uint
 
 internal enum ShowWindowCommand : int
 {
+    Show = 5,
     Restore = 9
 }
 
 internal enum SetWindowPosFlags : uint
 {
     NoSize = 0x0001,
+    NoMove = 0x0002,
     NoZOrder = 0x0004,
-    NoActivate = 0x0010
+    NoActivate = 0x0010,
+    ShowWindow = 0x0040
 }
 
 internal enum GetWindowType : uint

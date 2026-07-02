@@ -16,11 +16,12 @@ internal static class WindowCenterer
 
         for (var index = 0; index < windows.Count; index++)
         {
-            CenterSingleWindow(windows[index], workArea, index);
+            var bringToFront = index == 0;
+            CenterSingleWindow(windows[index], workArea, index, bringToFront);
         }
     }
 
-    private static void CenterSingleWindow(nint hwnd, RECT workArea, int cascadeIndex)
+    private static void CenterSingleWindow(nint hwnd, RECT workArea, int cascadeIndex, bool bringToFront)
     {
         if (User32.IsIconic(hwnd))
         {
@@ -46,17 +47,20 @@ internal static class WindowCenterer
         x = Math.Max(workArea.Left, Math.Min(x, workArea.Right - width));
         y = Math.Max(workArea.Top, Math.Min(y, workArea.Bottom - height));
 
-        var flags = SetWindowPosFlags.NoZOrder;
+        var insertAfter = bringToFront ? User32.HwndTop : User32.HwndTop;
+        var flags = bringToFront
+            ? SetWindowPosFlags.ShowWindow
+            : SetWindowPosFlags.NoZOrder | SetWindowPosFlags.NoActivate;
+
         if (width != windowRect.Width || height != windowRect.Height)
         {
-            flags = SetWindowPosFlags.NoZOrder;
-            User32.SetWindowPos(hwnd, User32.HwndTop, x, y, width, height, flags);
+            User32.SetWindowPos(hwnd, insertAfter, x, y, width, height, flags);
             return;
         }
 
         User32.SetWindowPos(
             hwnd,
-            User32.HwndTop,
+            insertAfter,
             x,
             y,
             0,
