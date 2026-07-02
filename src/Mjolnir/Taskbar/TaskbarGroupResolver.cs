@@ -29,18 +29,27 @@ internal static class TaskbarGroupResolver
             }
         }
 
+        if (IsTaskManagerButton(button.Name))
+        {
+            var taskManagerWindows = FindTaskManagerWindows();
+            if (taskManagerWindows.Count > 0)
+            {
+                return taskManagerWindows;
+            }
+        }
+
         if (!string.IsNullOrWhiteSpace(button.Name))
         {
             var processMatches = FindWindowsByProcessName(button.Name);
             if (processMatches.Count > 0)
             {
-                return ExpandGroupFromSeed(processMatches, button);
+                return ExpandGroupFromSeed(RefineWindowsForButton(processMatches, button), button);
             }
 
             var titleMatches = FindWindowsByTitle(button.Name);
             if (titleMatches.Count > 0)
             {
-                return ExpandGroupFromSeed(titleMatches, button);
+                return ExpandGroupFromSeed(RefineWindowsForButton(titleMatches, button), button);
             }
         }
 
@@ -69,6 +78,65 @@ internal static class TaskbarGroupResolver
     {
         return name.Contains("File Explorer", StringComparison.OrdinalIgnoreCase)
                || string.Equals(name, "Explorer", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsTaskManagerButton(string name)
+    {
+        return name.Contains("Task Manager", StringComparison.OrdinalIgnoreCase)
+               || name.Contains("Taskmgr", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static List<nint> FindTaskManagerWindows()
+    {
+        var results = new List<nint>();
+        User32.EnumWindows((hwnd, _) =>
+        {
+            if (IsTaskManagerWindow(hwnd))
+            {
+                results.Add(hwnd);
+            }
+
+            return true;
+        }, 0);
+
+        var direct = User32.FindWindow("TaskManagerWindow", null);
+        if (direct != 0 && IsTaskManagerWindow(direct) && !results.Contains(direct))
+        {
+            results.Add(direct);
+        }
+
+        return OrderWindows(results, null);
+    }
+
+    private static bool IsTaskManagerWindow(nint hwnd)
+    {
+        if (!User32.IsWindowVisible(hwnd))
+        {
+            return false;
+        }
+
+        var className = GetClassName(hwnd);
+        if (!className.Equals("TaskManagerWindow", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        User32.GetWindowThreadProcessId(hwnd, out var processId);
+        if (processId == 0)
+        {
+            return false;
+        }
+
+        try
+        {
+            using var process = Process.GetProcessById((int)processId);
+            return process.ProcessName.Equals("taskmgr", StringComparison.OrdinalIgnoreCase)
+                   || process.ProcessName.Equals("Taskmgr", StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return true;
+        }
     }
 
     private static List<nint> FindFileExplorerWindows()
@@ -189,13 +257,13 @@ internal static class TaskbarGroupResolver
         var results = new List<nint>();
         User32.EnumWindows((hwnd, _) =>
         {
-            if (!IsCandidateWindow(hwnd))
+            User32.GetWindowThreadProcessId(hwnd, out var windowProcessId);
+            if (windowProcessId != processId)
             {
                 return true;
             }
 
-            User32.GetWindowThreadProcessId(hwnd, out var windowProcessId);
-            if (windowProcessId == processId)
+            if (IsTaskManagerWindow(hwnd) || IsCandidateWindow(hwnd))
             {
                 results.Add(hwnd);
             }
@@ -232,18 +300,61 @@ internal static class TaskbarGroupResolver
                         continue;
                     }
 
-                    results.AddRange(FindWindowsByProcessId((uint)process.Id));
+                    var processWindows = FindWindowsByProcessId((uint)process.Id);
+                    if (IsMmcProcess(guess))
+                    {
+                        processWindows = FilterMmcWindows(processWindows, appName);
+                    }
+
+                    results.AddRange(processWindows);
 
                     var mainWindow = process.MainWindowHandle;
-                    if (mainWindow != 0 && IsCandidateWindow(mainWindow))
+                    if (mainWindow != 0
+                        && (IsTaskManagerWindow(mainWindow) || IsCandidateWindow(mainWindow)))
                     {
-                        results.Add(mainWindow);
+                        if (!IsMmcProcess(guess) || TitleRelatesToApp(GetWindowTitle(mainWindow), appName))
+                        {
+                            results.Add(mainWindow);
+                        }
                     }
                 }
             }
         }
 
         return OrderWindows(results, null);
+    }
+
+    private static bool IsMmcProcess(string processName)
+    {
+        return processName.Equals("mmc", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static List<nint> FilterMmcWindows(List<nint> windows, string appName)
+    {
+        if (windows.Count <= 1)
+        {
+            return windows;
+        }
+
+        var filtered = windows
+            .Where(hwnd => TitleRelatesToApp(GetWindowTitle(hwnd), appName))
+            .ToList();
+
+        return filtered.Count > 0 ? filtered : windows;
+    }
+
+    private static List<nint> RefineWindowsForButton(List<nint> windows, TaskbarButtonInfo button)
+    {
+        if (windows.Count <= 1 || string.IsNullOrWhiteSpace(button.Name))
+        {
+            return windows;
+        }
+
+        var refined = windows
+            .Where(hwnd => TitleRelatesToApp(GetWindowTitle(hwnd), button.Name))
+            .ToList();
+
+        return refined.Count > 0 ? refined : windows;
     }
 
     private static IEnumerable<string> BuildProcessNameGuesses(string appName)
@@ -272,6 +383,17 @@ internal static class TaskbarGroupResolver
         if (appName.Equals("File Explorer", StringComparison.OrdinalIgnoreCase))
         {
             guesses.Add("explorer");
+        }
+
+        if (appName.Equals("Task Manager", StringComparison.OrdinalIgnoreCase))
+        {
+            guesses.Add("taskmgr");
+        }
+
+        if (appName.Equals("Device Manager", StringComparison.OrdinalIgnoreCase)
+            || appName.Equals("Microsoft Management Console", StringComparison.OrdinalIgnoreCase))
+        {
+            guesses.Add("mmc");
         }
 
         foreach (var guess in guesses.ToList())
@@ -337,6 +459,11 @@ internal static class TaskbarGroupResolver
 
     private static bool TitleMatches(string windowTitle, string appName)
     {
+        return TitleRelatesToApp(windowTitle, appName);
+    }
+
+    private static bool TitleRelatesToApp(string windowTitle, string appName)
+    {
         if (string.IsNullOrWhiteSpace(windowTitle) || string.IsNullOrWhiteSpace(appName))
         {
             return false;
@@ -345,6 +472,25 @@ internal static class TaskbarGroupResolver
         if (string.Equals(windowTitle, appName, StringComparison.OrdinalIgnoreCase))
         {
             return true;
+        }
+
+        if (windowTitle.StartsWith(appName, StringComparison.OrdinalIgnoreCase))
+        {
+            if (windowTitle.Length == appName.Length)
+            {
+                return true;
+            }
+
+            var next = windowTitle[appName.Length];
+            if (next is ' ' or '-' or '(' or ':')
+            {
+                return true;
+            }
+
+            if (windowTitle.AsSpan(appName.Length).StartsWith(" on ", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
         }
 
         if (windowTitle.StartsWith(appName + " - ", StringComparison.OrdinalIgnoreCase))

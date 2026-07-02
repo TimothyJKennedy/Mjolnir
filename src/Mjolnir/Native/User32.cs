@@ -13,6 +13,8 @@ internal static class User32
     internal const int VkShift = 0x10;
     internal const int VkC = 0x43;
     internal static readonly nint HwndTop = 0;
+    internal static readonly nint HwndTopMost = -1;
+    internal static readonly nint HwndNotTopMost = -2;
 
     internal delegate nint LowLevelMouseProc(int nCode, nint wParam, nint lParam);
 
@@ -147,6 +149,10 @@ internal static class User32
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool GetCursorPos(out POINT lpPoint);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

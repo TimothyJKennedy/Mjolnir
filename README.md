@@ -4,42 +4,27 @@ Alt+C+click a taskbar app button to center that app's window(s) on the monitor w
 
 ## Get Mjolnir
 
-Mjolnir ships as a single **`Mjolnir.exe`**. Build output is not committed to this repository—you build it locally from source (see below). To share a download with others, attach `Mjolnir.exe` from the path below to a **GitHub Release**.
+Download and run **`Mjolnir.exe`** in this folder.
 
-### Where to find the executable
+No installer required. You also need the [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) (x64) installed.
 
-After you build (see below), the app is here:
+### Requirements
 
-```
-src/Mjolnir/bin/Release/net8.0-windows/win-x64/publish/Mjolnir.exe
-```
+- **OS:** Windows 10 or 11 (64-bit)
+- **Display:** Multi-monitor setups supported; centers on the monitor whose taskbar you clicked
 
-Copy that file anywhere you like (Desktop, `Program Files`, a tools folder) and run it. No installer required.
-
-### Quick build
+### Build from source
 
 Requires [**.NET 8 SDK**](https://dotnet.microsoft.com/download/dotnet/8.0) on Windows x64.
 
 From the repository root:
 
 ```powershell
-dotnet publish src/Mjolnir/Mjolnir.csproj -c Release -r win-x64 --self-contained false
+dotnet publish src/Mjolnir/Mjolnir.csproj -c Release -r win-x64 -o . --self-contained false -p:PublishSingleFile=true -p:DebugSymbols=false
+dotnet clean Mjolnir.sln
 ```
 
-Then run:
-
-```powershell
-.\src\Mjolnir\bin\Release\net8.0-windows\win-x64\publish\Mjolnir.exe
-```
-
-### Runtime requirement
-
-The published exe is **framework-dependent**. You also need the [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) (x64) installed on the machine where you run Mjolnir.
-
-### Requirements
-
-- **OS:** Windows 10 or 11 (64-bit)
-- **Display:** Multi-monitor setups supported; centers on the monitor whose taskbar you clicked
+That rebuilds `Mjolnir.exe` at the repo root and removes intermediate `bin/` / `obj/` output.
 
 ## Usage
 

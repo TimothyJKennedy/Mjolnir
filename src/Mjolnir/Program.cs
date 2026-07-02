@@ -10,6 +10,11 @@ static class Program
         using var mutex = new Mutex(true, SingleInstanceMutexName, out bool createdNew);
         if (!createdNew)
         {
+            MessageBox.Show(
+                "Mjolnir is already running. Check the system tray.",
+                "Mjolnir",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information);
             return;
         }
 
